@@ -1,14 +1,22 @@
 import status from "http-status";
-import ResponseHandler from "../../../utils/ResponseHandler.js";
+import mongoose from "mongoose";
+import ResponseHandler, { handleServiceError } from "../../../utils/ResponseHandler.js";
 import { responseMessages } from "../responses/responseMessages.js";
 import Blogs from "../models/blog.js";
-import { paginationStage, keywordSearchStage } from "../../../utils/helpers.js";
+import { paginationStage, keywordSearchStage, buildSort, parsePagination, pick } from "../../../utils/helpers.js";
 import { deleteFile } from "../../../utils/s3/s3.js";
 import { BLOG_STATUS } from "../../../utils/common/enums/blog-status.js";
 import { createModelInstance } from "./../../../utils/llm/config.js";
 import { UAE_REAL_ESTATE_PRESET } from "./../../../utils/llm/presets.js";
 import { getBlogPrompt } from "./../../../utils/llm/prompts.js";
-import { stringToMongoIds } from "../../../utils/helpers.js";
+import { stringToMongoIds, normalizeToArray } from "../../../utils/helpers.js";
+import { sanitizeBlogHtml } from "../../../utils/sanitize.js";
+
+// Fields an admin may change through PATCH /blog/:id
+const UPDATABLE_BLOG_FIELDS = [
+  "title", "excerpt", "content", "metaTitle", "metaDescription",
+  "metaKeywords", "tags", "category", "status", "author",
+];
 const aiWriter = createModelInstance(UAE_REAL_ESTATE_PRESET);
 /**
  * CREATE – Create new blog (Admin)
@@ -29,19 +37,19 @@ export const createBlog = async (req, res) => {
 
   const featuredImage = req.files?.image?.[0]?.key;
   try {
-    // if (!title || !slug || !excerpt || !content || !featuredImage) {
-    //   return ResponseHandler.fail(
-    //     res,
-    //     responseMessages.fail.MISSING_REQUIRED_FIELDS,
-    //     status.BAD_REQUEST
-    //   );
-    // }
+    if (!title || !content) {
+      return ResponseHandler.fail(
+        res,
+        responseMessages.fail.MISSING_REQUIRED_FIELDS,
+        status.BAD_REQUEST,
+      );
+    }
     const slug = await generateUniqueSlug(title);
     const blog = await Blogs.create({
       title,
       slug,
       excerpt,
-      content,
+      content: sanitizeBlogHtml(content),
       featuredImage,
       metaTitle,
       metaDescription,
@@ -60,11 +68,7 @@ export const createBlog = async (req, res) => {
       status.CREATED,
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR,
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -92,11 +96,7 @@ export const getBlogById = async (req, res) => {
       status.OK,
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR,
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -107,7 +107,7 @@ export const getBlogBySlug = async (req, res) => {
   const { slug } = req.params;
 
   try {
-    const match = { slug };
+    const match = { slug: String(slug) };
 
     // If the request is unauthenticated, only return LIVE blogs
     if (!req.user?._id) match.status = BLOG_STATUS.LIVE;
@@ -129,11 +129,7 @@ export const getBlogBySlug = async (req, res) => {
       status.OK,
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR,
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -151,9 +147,8 @@ export const getAllBlogs = async (req, res) => {
       status: blogStatus,
     } = req.query;
 
-    const sort = {
-      [sortField]: sortOrder === "asc" ? 1 : -1,
-    };
+    const sort = buildSort(sortField, sortOrder, ["publishedAt","createdAt","updatedAt","title","viewCount"], "publishedAt");
+    const { page: pageNum, perPage: perPageNum } = parsePagination({ page, perPage });
     const matchStage = {
       // If user is NOT authenticated → only show LIVE blogs
       ...(!req.user?._id ? { status: BLOG_STATUS.LIVE } : {}),
@@ -165,7 +160,6 @@ export const getAllBlogs = async (req, res) => {
         ? keywordSearchStage(keyword, ["title", "content"])
         : {}),
     };
-    console.log("match stage", matchStage);
     const blogs = await Blogs.aggregate([
       { $match: matchStage },
       {
@@ -181,8 +175,8 @@ export const getAllBlogs = async (req, res) => {
         },
       },
       paginationStage({
-        page: parseInt(page),
-        perPage: parseInt(perPage),
+        page: pageNum,
+        perPage: perPageNum,
         sort,
       }),
     ]);
@@ -192,16 +186,12 @@ export const getAllBlogs = async (req, res) => {
 
     return ResponseHandler.success(
       res,
-      { blogs: result, total, page: +page, perPage: +perPage },
+      { blogs: result, total, page: pageNum, perPage: perPageNum },
       responseMessages.success.DATA_FETCHED,
       status.OK,
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR,
-    );
+    return handleServiceError(res, error);
   }
 };
 /**
@@ -220,10 +210,9 @@ export const getLatestBlogs = async (req, res) => {
     };
 
     // If an ID is provided, exclude it from the results
-    if (excludeId) {
+    if (excludeId && mongoose.isValidObjectId(excludeId)) {
       matchStage._id = { $ne: stringToMongoIds(excludeId) };
     }
-console.log('ma', matchStage)
     const latestBlogs = await Blogs.aggregate([
       { $match: matchStage },
       { $sort: { publishedAt: -1 } },
@@ -245,11 +234,7 @@ console.log('ma', matchStage)
       status.OK,
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR,
-    );
+    return handleServiceError(res, error);
   }
 };
 /**
@@ -272,9 +257,11 @@ export const updateBlog = async (req, res) => {
 
     const oldImage = blog.featuredImage;
 
-    Object.keys(req.body).forEach((key) => {
-      blog[key] = req.body[key];
-    });
+    const updates = pick(req.body, UPDATABLE_BLOG_FIELDS);
+    if (updates.content !== undefined) {
+      updates.content = sanitizeBlogHtml(updates.content);
+    }
+    Object.assign(blog, updates);
 
     if (newImage) blog.featuredImage = newImage;
 
@@ -295,11 +282,7 @@ export const updateBlog = async (req, res) => {
       status.OK,
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR,
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -333,35 +316,24 @@ export const deleteBlog = async (req, res) => {
       status.OK,
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR,
-    );
+    return handleServiceError(res, error);
   }
 };
 
 export const generateBlogContent = async (req, res) => {
-  const { keywords, description } = req.body;
+  const { keywords, description, location } = req.body;
   try {
     const finalPrompt = getBlogPrompt({
-      keywords,
+      keywords: normalizeToArray(keywords).map(String),
       description,
-      location: "Dubai",
+      // Market-specific location (e.g. "Lahore", "Dubai"); defaults to Dubai
+      location: typeof location === "string" && location.trim() ? location.trim().slice(0, 60) : "Dubai",
     });
     const result = await aiWriter.generateContent(finalPrompt);
 
     // 1. Extract the JSON content (The AI result text)
     const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
     const data = JSON.parse(rawText);
-
-    // 2. Extract Grounding Metadata (Citations)
-    const grounding = result.candidates[0].groundingMetadata;
-    // const sources =
-    //   grounding?.groundingChunks?.map((chunk) => ({
-    //     title: chunk.web?.title || "Search Reference",
-    //     url: chunk.web?.uri,
-    //   })) || [];
 
     // 3. Send structured response back to Next.js
     return ResponseHandler.success(
@@ -373,6 +345,7 @@ export const generateBlogContent = async (req, res) => {
       200,
     );
   } catch (error) {
+    console.error("Blog generation failed:", error);
     return ResponseHandler.fail(
       res,
       responseMessages.fail.SOMETHING_WENT_WRONG,
@@ -402,17 +375,13 @@ export const uploadInlineImage = async (req, res) => {
       res,
       {
         relativePath: `${file.key}`, // Ensure leading slash for consistency
-        fullUrl: `${process.env.DO_ENDPOINT}/${file.key}`,
+        fullUrl: file.location,
       },
       responseMessages.success.IMAGE_UPLOADED,
       status.OK,
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR,
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -421,12 +390,13 @@ export const uploadInlineImage = async (req, res) => {
  */
 export const generateUniqueSlug = async (title) => {
   // 1. Basic slugification (Lowercase, remove special chars, replace spaces with dashes)
-  let slug = title
+  let slug = String(title)
     .toLowerCase()
     .trim()
     .replace(/[^\w\s-]/g, '') // Remove non-word chars
     .replace(/[\s_-]+/g, '-') // Replace spaces/underscores with single dash
-    .replace(/^-+|-+$/g, ''); // Trim dashes from ends
+    .replace(/^-+|-+$/g, '') // Trim dashes from ends
+    .slice(0, 80) || "post";
 
   // 2. Check for existence in DB
   let exists = await Blogs.findOne({ slug });

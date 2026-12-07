@@ -37,3 +37,25 @@ const ResponseHandler = {
 };
 
 export default ResponseHandler;
+
+/**
+ * Map an unexpected error to a safe HTTP response.
+ * - Mongoose validation errors → 400 with the validation messages (useful to admins)
+ * - Invalid ObjectId (CastError) → 400
+ * - Duplicate key → 409
+ * - Anything else → 500 with a generic message (details only in server logs)
+ */
+export const handleServiceError = (res, error) => {
+  if (error?.name === "ValidationError") {
+    const details = Object.values(error.errors || {}).map((e) => e.message);
+    return ResponseHandler.fail(res, details.join(" ") || commonResponses.fail.VALIDATION_ERROR, statusCode.BAD_REQUEST);
+  }
+  if (error?.name === "CastError") {
+    return ResponseHandler.fail(res, commonResponses.fail.INVALID_ID, statusCode.BAD_REQUEST);
+  }
+  if (error?.code === 11000) {
+    return ResponseHandler.fail(res, commonResponses.fail.DUPLICATE, statusCode.CONFLICT);
+  }
+  console.error(error);
+  return ResponseHandler.fail(res, commonResponses.fail.INTERNAL_SERVER_ERROR, statusCode.INTERNAL_SERVER_ERROR);
+};

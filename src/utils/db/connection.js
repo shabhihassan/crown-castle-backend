@@ -7,6 +7,8 @@ export const connectDB = async () => {
 		const { connection } = await mongoose.connect(process.env.MONGODB_URL);
 		console.log(`Connected with database ${connection.host} 💚 .`);
 	} catch (error) {
-		console.log(error);
+		console.error('Database connection failed:', error.message);
+		// Without a database every request would fail; exit so the process manager restarts us
+		process.exit(1);
 	}
 };

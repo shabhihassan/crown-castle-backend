@@ -1,8 +1,8 @@
 import status from "http-status";
-import ResponseHandler from "../../../utils/ResponseHandler.js";
+import ResponseHandler, { handleServiceError } from "../../../utils/ResponseHandler.js";
 import { responseMessages } from "../responses/responseMessages.js";
 import Team from "../models/team.js";
-import { paginationStage, keywordSearchStage } from "../../../utils/helpers.js";
+import { paginationStage, keywordSearchStage, buildSort, parsePagination, pick } from "../../../utils/helpers.js";
 import { deleteFile } from "../../../utils/s3/s3.js";
 
 /**
@@ -34,11 +34,7 @@ export const createTeamMember = async (req, res) => {
       status.CREATED
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -66,11 +62,7 @@ export const getTeamMemberById = async (req, res) => {
       status.OK
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -87,9 +79,8 @@ export const getAllTeamMembers = async (req, res) => {
       keyword,
     } = req.query;
 
-    const sort = {
-      [sortField]: sortOrder === "asc" ? 1 : -1,
-    };
+    const sort = buildSort(sortField, sortOrder, ["createdAt","updatedAt","name","role"], "createdAt");
+    const { page: pageNum, perPage: perPageNum } = parsePagination({ page, perPage });
 
     const matchStage = {
       ...(keyword
@@ -110,8 +101,8 @@ export const getAllTeamMembers = async (req, res) => {
         },
       },
       paginationStage({
-        page: parseInt(page),
-        perPage: parseInt(perPage),
+        page: pageNum,
+        perPage: perPageNum,
         sort,
       }),
     ]);
@@ -124,18 +115,14 @@ export const getAllTeamMembers = async (req, res) => {
       {
         teamMembers: result,
         total,
-        page: parseInt(page),
-        perPage: parseInt(perPage),
+        page: pageNum,
+        perPage: perPageNum,
       },
       responseMessages.success.DATA_FETCHED,
       status.OK
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -182,11 +169,7 @@ export const updateTeamMember = async (req, res) => {
       status.OK
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -220,10 +203,6 @@ export const deleteTeamMember = async (req, res) => {
       status.OK
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR
-    );
+    return handleServiceError(res, error);
   }
 };

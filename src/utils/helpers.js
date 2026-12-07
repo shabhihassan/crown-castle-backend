@@ -1,5 +1,6 @@
 import bcrypt from "bcrypt";
 import mongoose from "mongoose";
+import { escapeRegex } from "./sanitize.js";
 const saltRounds = 10;
 
 /*
@@ -94,7 +95,8 @@ export const paginationStage = ({
   stages = [],
   sort = { createdAt: -1 },
 }) => {
-  const skip = (parseInt(page) - 1) * parseInt(perPage);
+  const { page: safePage, perPage: safePerPage } = parsePagination({ page, perPage });
+  const skip = (safePage - 1) * safePerPage;
   return {
     $facet: {
       metadata: [{ $count: "total" }],
@@ -102,7 +104,7 @@ export const paginationStage = ({
         ...stages,
         { $sort: sort },
         { $skip: skip },
-        { $limit: parseInt(perPage) },
+        { $limit: safePerPage },
       ],
     },
   };
@@ -116,11 +118,42 @@ export const paginationStage = ({
  * @returns {Object} MongoDB $or condition or an empty object
  */
 export const keywordSearchStage = (keyword, fields = []) => {
-  if (!keyword || !fields.length) return {};
+  if (!keyword || typeof keyword !== "string" || !fields.length) return {};
+
+  // Escape user input so it is matched literally (prevents regex injection / ReDoS)
+  const pattern = escapeRegex(keyword.trim().slice(0, 100));
+  if (!pattern) return {};
 
   return {
     $or: fields.map((field) => ({
-      [field]: { $regex: keyword, $options: "i" },
+      [field]: { $regex: pattern, $options: "i" },
     })),
   };
 };
+
+/**
+ * Parse page / perPage query params into safe positive integers.
+ * perPage is capped so a single request can't pull the whole collection.
+ */
+export const parsePagination = ({ page = 1, perPage = 10 } = {}, maxPerPage = 50) => {
+  const p = Math.max(1, parseInt(page, 10) || 1);
+  const pp = Math.min(maxPerPage, Math.max(1, parseInt(perPage, 10) || 10));
+  return { page: p, perPage: pp };
+};
+
+/**
+ * Build a Mongo sort object, only allowing whitelisted fields.
+ */
+export const buildSort = (sortField, sortOrder, allowedFields, defaultField = "createdAt") => {
+  const field = allowedFields.includes(sortField) ? sortField : defaultField;
+  return { [field]: sortOrder === "asc" ? 1 : -1 };
+};
+
+/**
+ * Pick only the listed keys from an object (used to whitelist update fields).
+ */
+export const pick = (obj = {}, keys = []) =>
+  keys.reduce((acc, key) => {
+    if (obj[key] !== undefined) acc[key] = obj[key];
+    return acc;
+  }, {});

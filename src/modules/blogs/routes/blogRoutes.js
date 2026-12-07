@@ -12,10 +12,12 @@ import {
 } from "../services/blogService.js";
 import { asyncHandler } from "../../../utils/asyncHandler.js";
 import { authenticate } from "../../../middleware/authMiddleware.js";
+import { validateObjectId } from "../../../middleware/validateObjectId.js";
 import { uploadInterceptor } from "../../../utils/s3/s3.js";
 import { UPLOAD_PATHS } from "../../../utils/s3/uploadPaths.js";
 
 const router = express.Router();
+router.param("id", validateObjectId);
 
 /**
  * Generate Blog

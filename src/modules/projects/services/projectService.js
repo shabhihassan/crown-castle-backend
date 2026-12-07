@@ -1,8 +1,8 @@
 import status from "http-status";
-import ResponseHandler from "../../../utils/ResponseHandler.js";
+import ResponseHandler, { handleServiceError } from "../../../utils/ResponseHandler.js";
 import { responseMessages } from "../responses/responseMessages.js";
 import Projects from "../models/project.js";
-import { paginationStage, keywordSearchStage } from "../../../utils/helpers.js";
+import { paginationStage, keywordSearchStage, buildSort, parsePagination, pick } from "../../../utils/helpers.js";
 import { deleteFile } from "../../../utils/s3/s3.js";
 
 /**
@@ -34,11 +34,7 @@ export const createProject = async (req, res) => {
       status.CREATED
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -66,11 +62,7 @@ export const getProjectById = async (req, res) => {
       status.OK
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -87,9 +79,8 @@ export const getAllProjects = async (req, res) => {
       keyword,
     } = req.query;
 
-    const sort = {
-      [sortField]: sortOrder === "asc" ? 1 : -1,
-    };
+    const sort = buildSort(sortField, sortOrder, ["createdAt","updatedAt","title"], "createdAt");
+    const { page: pageNum, perPage: perPageNum } = parsePagination({ page, perPage });
 
     const matchStage = {
       ...(keyword
@@ -110,8 +101,8 @@ export const getAllProjects = async (req, res) => {
         },
       },
       paginationStage({
-        page: parseInt(page),
-        perPage: parseInt(perPage),
+        page: pageNum,
+        perPage: perPageNum,
         sort,
       }),
     ]);
@@ -124,18 +115,14 @@ export const getAllProjects = async (req, res) => {
       {
         projects: result,
         total,
-        page: parseInt(page),
-        perPage: parseInt(perPage),
+        page: pageNum,
+        perPage: perPageNum,
       },
       responseMessages.success.DATA_FETCHED,
       status.OK
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -149,7 +136,6 @@ export const updateProject = async (req, res) => {
 
   try {
     const project = await Projects.findById(id);
-    const oldImage = project.image;
     if (!project) {
       return ResponseHandler.fail(
         res,
@@ -157,6 +143,7 @@ export const updateProject = async (req, res) => {
         status.NOT_FOUND
       );
     }
+    const oldImage = project.image;
 
     if (title) project.title = title;
     if (description) project.description = description;
@@ -175,11 +162,7 @@ export const updateProject = async (req, res) => {
       status.OK
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR
-    );
+    return handleServiceError(res, error);
   }
 };
 
@@ -210,10 +193,6 @@ export const deleteProject = async (req, res) => {
       status.OK
     );
   } catch (error) {
-    return ResponseHandler.fail(
-      res,
-      error.message,
-      status.INTERNAL_SERVER_ERROR
-    );
+    return handleServiceError(res, error);
   }
 };

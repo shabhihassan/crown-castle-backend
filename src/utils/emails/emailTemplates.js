@@ -1,17 +1,31 @@
+import { escapeHtml } from "../sanitize.js";
+
 export const emailTemplates = {
   /**
    * Contact Form – Admin Notification
    */
-  CONTACT_MESSAGE_ADMIN: (data) => ({
-    subject: `New Contact Message from ${data.firstName} ${data.lastName}`,
+  CONTACT_MESSAGE_ADMIN: (raw) => {
+    // Every visitor-supplied value is escaped before it goes into the HTML
+    const data = {
+      ...raw,
+      firstName: escapeHtml(raw.firstName),
+      lastName: escapeHtml(raw.lastName),
+      emailAddress: escapeHtml(raw.emailAddress),
+      message: escapeHtml(raw.message),
+      appName: escapeHtml(raw.appName || "Crown Castle Properties"),
+    };
+    // Plain-text subject: strip line breaks so it can't inject headers
+    const subjectName = `${raw.firstName} ${raw.lastName}`.replace(/[\r\n]+/g, " ").slice(0, 120);
+    return {
+    subject: `New Contact Message from ${subjectName}`,
     text: `
 You have received a new contact message.
 
-Name: ${data.firstName} ${data.lastName}
-Email: ${data.emailAddress}
+Name: ${raw.firstName} ${raw.lastName}
+Email: ${raw.emailAddress}
 
 Message:
-${data.message}
+${raw.message}
 
 Submitted on: ${new Date(data.createdAt).toLocaleString()}
     `,
@@ -66,5 +80,6 @@ Submitted on: ${new Date(data.createdAt).toLocaleString()}
         </p>
       </div>
     `,
-  }),
+  };
+  },
 };

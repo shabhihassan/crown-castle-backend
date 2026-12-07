@@ -9,13 +9,14 @@ import multer from "multer";
 import multerS3 from "multer-s3";
 import { ACL } from "../common/enums/acl.js";
 import { DEFAULT_UPLOAD_OPTIONS } from "./uploadPaths.js";
+import { commonResponses } from "../responseMessages.js";
 import dotenv from "dotenv";
 dotenv.config();
 
 // Create S3 client
 const s3Client = new S3Client({
   forcePathStyle: false,
-  region: process.env.DO_REIGON,
+  region: process.env.DO_REGION || process.env.DO_REIGON, // DO_REIGON kept for old .env files
   endpoint: process.env.DO_ENDPOINT,
   credentials: {
     accessKeyId: process.env.DO_ACCESS_KEY,
@@ -36,12 +37,9 @@ const imageFileFilter = (req, file, cb) => {
   if (ALLOWED_MIME_TYPES.includes(file.mimetype)) {
     cb(null, true);
   } else {
-    cb(
-      new Error(
-        `Invalid file type. Only ${ALLOWED_MIME_TYPES.join(", ")} are allowed`
-      ),
-      false
-    );
+    const error = new Error(commonResponses.fail.INVALID_FILE_TYPE);
+    error.code = "INVALID_FILE_TYPE";
+    cb(error, false);
   }
 };
 
@@ -71,7 +69,11 @@ export const uploadInterceptor = (fieldsConfig, options = {}) => {
 
       const folder = isPublic ? ACL.PUBLIC : ACL.PRIVATE;
       const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-      const filename = `${folder}/${path}/${uniqueSuffix}-${file.originalname}`;
+      const safeName = file.originalname
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "-")
+        .slice(-80);
+      const filename = `${folder}/${path}/${uniqueSuffix}-${safeName}`;
       cb(null, filename);
     },
   });
@@ -118,7 +120,7 @@ export const generateSignedUrl = async (key, expiresIn = 3600) => {
 export const getPublicUrl = (key) => {
   if (!key) return null;
 
-  return `https://${process.env.DO_SPACE_NAME}.${process.env.DO_REGION}.digitaloceanspaces.com/${key}`;
+  return `https://${process.env.DO_SPACE_NAME}.${process.env.DO_REGION || process.env.DO_REIGON}.digitaloceanspaces.com/${key}`;
 };
 
 /**
