@@ -2,17 +2,29 @@ import status from "http-status";
 import ResponseHandler, { handleServiceError } from "../../../utils/ResponseHandler.js";
 import { responseMessages } from "../responses/responseMessages.js";
 import Team from "../models/team.js";
-import { paginationStage, keywordSearchStage, buildSort, parsePagination, pick } from "../../../utils/helpers.js";
+import { paginationStage, keywordSearchStage, buildSort, parsePagination, normalizeToArray } from "../../../utils/helpers.js";
 import { deleteFile } from "../../../utils/s3/s3.js";
+import { MARKET_LIST } from "../../../utils/common/enums/markets.js";
+
+// Multipart forms send a string for one selection and an array for several.
+// Older clients submit the singular field.
+const readMarkets = ({ market, markets = market }) =>
+  markets === undefined ? undefined : [...new Set(normalizeToArray(markets))];
+
+const serializeMember = ({ market, ...member }) => ({
+  ...member,
+  markets: normalizeToArray(market),
+});
 
 /**
  * CREATE – Create new team member (Admin)
  */
 export const createTeamMember = async (req, res) => {
   const { name, role, description } = req.body;
+  const markets = readMarkets(req.body);
   const image = req.files?.images?.[0]?.key;
   try {
-    if (!name || !role || !image) {
+    if (!name || !role || !markets?.length || !image) {
       return ResponseHandler.fail(
         res,
         responseMessages.fail.MISSING_REQUIRED_FIELDS,
@@ -24,6 +36,7 @@ export const createTeamMember = async (req, res) => {
       name,
       role,
       description,
+      market: markets,
       image,
     });
 
@@ -57,7 +70,7 @@ export const getTeamMemberById = async (req, res) => {
 
     return ResponseHandler.success(
       res,
-      teamMember,
+      serializeMember(teamMember),
       responseMessages.success.DATA_FETCHED,
       status.OK
     );
@@ -77,12 +90,14 @@ export const getAllTeamMembers = async (req, res) => {
       sortField = "createdAt",
       sortOrder = "desc",
       keyword,
+      market,
     } = req.query;
 
     const sort = buildSort(sortField, sortOrder, ["createdAt","updatedAt","name","role"], "createdAt");
     const { page: pageNum, perPage: perPageNum } = parsePagination({ page, perPage });
 
     const matchStage = {
+      ...(MARKET_LIST.includes(market) ? { market } : {}),
       ...(keyword
         ? keywordSearchStage(keyword, ["name", "role", "description"])
         : {}),
@@ -95,9 +110,11 @@ export const getAllTeamMembers = async (req, res) => {
           _id: 1,
           name: 1,
           role: 1,
+          market: 1,
           description: 1,
           image: 1,
           createdAt: 1,
+          updatedAt: 1,
         },
       },
       paginationStage({
@@ -113,7 +130,7 @@ export const getAllTeamMembers = async (req, res) => {
     return ResponseHandler.success(
       res,
       {
-        teamMembers: result,
+        teamMembers: result.map(serializeMember),
         total,
         page: pageNum,
         perPage: perPageNum,
@@ -133,6 +150,7 @@ export const getAllTeamMembers = async (req, res) => {
 export const updateTeamMember = async (req, res) => {
   const { id } = req.params;
   const { name, role, description } = req.body;
+  const markets = readMarkets(req.body);
   const image = req.files?.images?.[0]?.key;
 
   try {
@@ -152,9 +170,10 @@ export const updateTeamMember = async (req, res) => {
         ...(name && { name }),
         ...(role && { role }),
         ...(description && { description }),
+        ...(markets !== undefined && { market: markets }),
         ...(image && { image }),
       },
-      { new: true }
+      { new: true, runValidators: true }
     );
 
     // delete old image only if a new one is uploaded

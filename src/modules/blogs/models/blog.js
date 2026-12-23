@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { Collections } from "../../../utils/common/enums/collections.js";
 import { BLOG_STATUS } from "../../../utils/common/enums/blog-status.js";
+import { MARKET_LIST } from "../../../utils/common/enums/markets.js";
 const BlogSchema = new mongoose.Schema(
   {
     title: {
@@ -59,6 +60,14 @@ const BlogSchema = new mongoose.Schema(
     tags: {
       type: [String],
       default: [],
+    },
+
+    // Markets this post is relevant to (a post can serve both)
+    markets: {
+      type: [{ type: String, enum: MARKET_LIST }],
+      default: () => [...MARKET_LIST],
+      validate: { validator: (codes) => codes.length > 0, message: "Select at least one market" },
+      index: true,
     },
 
     category: {

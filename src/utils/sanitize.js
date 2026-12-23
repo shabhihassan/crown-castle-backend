@@ -61,3 +61,14 @@ const BLOG_HTML_OPTIONS = {
 
 export const sanitizeBlogHtml = (html) =>
   html ? sanitizeHtml(String(html), BLOG_HTML_OPTIONS) : html;
+
+export function parseGeneratedBlog(rawText) {
+  const { title, main_content, seo_keywords } = JSON.parse(rawText);
+  if (typeof title !== "string" || !title.trim() || typeof main_content !== "string" ||
+      !Array.isArray(seo_keywords) || !seo_keywords.every((word) => typeof word === "string")) {
+    throw new Error("Invalid generated blog");
+  }
+  const content = sanitizeBlogHtml(main_content);
+  if (!content.trim()) throw new Error("Empty generated blog");
+  return { title: title.trim(), main_content: content, seo_keywords };
+}

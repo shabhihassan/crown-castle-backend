@@ -1,5 +1,7 @@
 import { escapeHtml } from "../sanitize.js";
 
+const MARKET_NAMES = { PK: "Pakistan", AE: "UAE" };
+
 export const emailTemplates = {
   /**
    * Contact Form – Admin Notification
@@ -12,17 +14,24 @@ export const emailTemplates = {
       lastName: escapeHtml(raw.lastName),
       emailAddress: escapeHtml(raw.emailAddress),
       message: escapeHtml(raw.message),
+      phone: escapeHtml(raw.phone || "—"),
+      market: escapeHtml(MARKET_NAMES[raw.market] || "Not specified"),
+      sourcePage: escapeHtml(raw.sourcePage || "—"),
       appName: escapeHtml(raw.appName || "Crown Castle Properties"),
     };
     // Plain-text subject: strip line breaks so it can't inject headers
+    const marketTag = MARKET_NAMES[raw.market] ? `[${raw.market === "AE" ? "UAE" : "PK"}] ` : "";
     const subjectName = `${raw.firstName} ${raw.lastName}`.replace(/[\r\n]+/g, " ").slice(0, 120);
     return {
-    subject: `New Contact Message from ${subjectName}`,
+    subject: `${marketTag}New Contact Message from ${subjectName}`,
     text: `
 You have received a new contact message.
 
 Name: ${raw.firstName} ${raw.lastName}
 Email: ${raw.emailAddress}
+Phone: ${raw.phone || "—"}
+Market: ${MARKET_NAMES[raw.market] || "Not specified"}
+Page: ${raw.sourcePage || "—"}
 
 Message:
 ${raw.message}
@@ -58,6 +67,18 @@ Submitted on: ${new Date(data.createdAt).toLocaleString()}
                 ${data.emailAddress}
               </a>
             </td>
+          </tr>
+          <tr>
+            <td style="padding: 10px; font-weight: bold; color: #9f6a2b;">Phone:</td>
+            <td style="padding: 10px;">${data.phone}</td>
+          </tr>
+          <tr>
+            <td style="padding: 10px; font-weight: bold; color: #9f6a2b;">Market:</td>
+            <td style="padding: 10px;">${data.market}</td>
+          </tr>
+          <tr>
+            <td style="padding: 10px; font-weight: bold; color: #9f6a2b;">Page:</td>
+            <td style="padding: 10px;">${data.sourcePage}</td>
           </tr>
           <tr>
             <td style="padding: 10px; font-weight: bold; vertical-align: top; color: #9f6a2b;">Message:</td>

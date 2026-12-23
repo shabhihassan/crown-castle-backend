@@ -27,7 +27,8 @@ export const login = async (req, res) => {
     }
 
     // Find admin user with password
-    const admin = await User.findOne({
+    const accounts = req.app.locals.accounts ?? User;
+    const admin = await accounts.findOne({
       emailAddress: String(emailAddress).toLowerCase().trim(),
     }).select("+password");
     // Same message for unknown email and wrong password (no account enumeration)
@@ -72,7 +73,7 @@ export const login = async (req, res) => {
  */
 export const getUser = async (req, res) => {
   try {
-    const user = await User.findById(req?.user?._id).select("-password");
+    const user = req.user;
     if (!user) {
       return ResponseHandler.fail(
         res,

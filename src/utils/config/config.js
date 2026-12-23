@@ -6,11 +6,8 @@ export const allowedDomains = [
   "http://localhost:3001",
   "http://localhost:5173",
   "https://crowncastleproperties.com",
-  "http://crowncastleproperties.com",
-  "http://www.crowncastleproperties.com",
   "https://www.crowncastleproperties.com",
   "https://admin.crowncastleproperties.com",
-  "http://admin.crowncastleproperties.com",
 ];
 
 // Comma-separated list in ADMIN_EMAILS; falls back to the previous hardcoded address

@@ -23,14 +23,6 @@ const emailConfig = {
 
 const transporter = nodemailer.createTransport(emailConfig);
 
-// Verify connection
-transporter.verify((error) => {
-  if (error) {
-    console.error("Email server connection error:", error);
-  } else {
-    console.log("Email server connected successfully");
-  }
-});
 
 /**
  * Send email using specified template
@@ -63,9 +55,7 @@ export const sendEmail = async (to, templateType, data) => {
         text: template.text,
         html: template.html,
       };
-      console.log(`Email initiated to: ${recipient}`);
       await transporter.sendMail(mailOptions);
-      console.log(`Email sent to: ${recipient}`);
     }
   } catch (error) {
     console.error("Error sending email:", error);

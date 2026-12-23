@@ -146,7 +146,8 @@ export const parsePagination = ({ page = 1, perPage = 10 } = {}, maxPerPage = 50
  */
 export const buildSort = (sortField, sortOrder, allowedFields, defaultField = "createdAt") => {
   const field = allowedFields.includes(sortField) ? sortField : defaultField;
-  return { [field]: sortOrder === "asc" ? 1 : -1 };
+  const direction = sortOrder === "asc" ? 1 : -1;
+  return { [field]: direction, _id: direction };
 };
 
 /**
@@ -157,3 +158,46 @@ export const pick = (obj = {}, keys = []) =>
     if (obj[key] !== undefined) acc[key] = obj[key];
     return acc;
   }, {});
+
+/**
+ * Turn text into a URL slug ("DHA Phase 9 Plots!" → "dha-phase-9-plots").
+ */
+export const slugify = (text) =>
+  String(text ?? "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^\w\s-]/g, "") // remove non-word chars
+    .replace(/[\s_-]+/g, "-") // spaces/underscores → single dash
+    .replace(/^-+|-+$/g, "") // trim dashes
+    .slice(0, 80);
+
+/**
+ * Generate a slug that is unique within a model's `slug` field.
+ * @param {mongoose.Model} Model
+ * @param {string} text - usually the title
+ * @param {string} [excludeId] - ignore this document (when re-slugging on update)
+ */
+export const generateUniqueSlug = async (Model, text, excludeId) => {
+  const base = slugify(text) || "item";
+  let slug = base;
+  for (let i = 2; i < 50; i++) {
+    const query = { slug, ...(excludeId ? { _id: { $ne: excludeId } } : {}) };
+    if (!(await Model.exists(query))) return slug;
+    slug = `${base}-${i}`;
+  }
+  return `${base}-${Date.now().toString(36)}`;
+};
+
+/**
+ * Prepare whitelisted form fields for saving:
+ * - empty strings become undefined (so optional fields can be cleared)
+ * - "true"/"false" strings become booleans for the listed boolean keys
+ */
+export const normalizeFormFields = (fields, booleanKeys = []) =>
+  Object.fromEntries(
+    Object.entries(fields).map(([key, value]) => {
+      if (booleanKeys.includes(key)) return [key, value === true || value === "true"];
+      if (typeof value === "string" && value.trim() === "") return [key, undefined];
+      return [key, value];
+    })
+  );

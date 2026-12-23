@@ -6,13 +6,16 @@ import { paginationStage, keywordSearchStage, buildSort, parsePagination, pick }
 import { sendEmail } from "../../../utils/emails/email.js";
 import { adminEmails } from "../../../utils/config/config.js";
 import { TemplateName } from "../../../utils/common/enums/templates.js";
+import { MARKET_LIST } from "../../../utils/common/enums/markets.js";
 /**
  * CREATE – Submit contact us form
  */
 export const createContactMessage = async (req, res) => {
   const { website } = req.body;
   // Coerce to strings so objects like {"$gt": ""} can never reach the database
-  const [firstName, lastName, emailAddress, message] = ["firstName", "lastName", "emailAddress", "message"].map(
+  const [firstName, lastName, emailAddress, message, phone, market, sourcePage] = [
+    "firstName", "lastName", "emailAddress", "message", "phone", "market", "sourcePage",
+  ].map(
     (key) => (typeof req.body[key] === "string" ? req.body[key].trim() : "")
   );
 
@@ -31,11 +34,18 @@ export const createContactMessage = async (req, res) => {
       );
     }
 
+    if (!MARKET_LIST.includes(market)) return ResponseHandler.fail(res, "Choose Pakistan or UAE");
+    if (req.body.phone != null && typeof req.body.phone !== "string") {
+      return ResponseHandler.fail(res, "Invalid phone");
+    }
     const contactMessage = await ContactMessages.create({
       firstName,
       lastName,
       emailAddress,
       message,
+      phone: phone || undefined,
+      market,
+      sourcePage: sourcePage ? sourcePage.slice(0, 200) : undefined,
     });
 
     // notify admins of contact details (fire-and-forget so a slow/unresponsive
@@ -46,6 +56,9 @@ export const createContactMessage = async (req, res) => {
         lastName: contactMessage.lastName,
         emailAddress: contactMessage.emailAddress,
         message: contactMessage.message,
+        phone: contactMessage.phone,
+        market: contactMessage.market,
+        sourcePage: contactMessage.sourcePage,
         logoUrl: "https://www.crowncastleproperties.com/images/logo.svg",
         createdAt: new Date(),
       };
@@ -111,6 +124,7 @@ export const getAllContactMessages = async (req, res) => {
       sortField = "createdAt",
       sortOrder = "desc",
       keyword,
+      market,
     } = req.query;
 
     const sort = buildSort(sortField, sortOrder, ["createdAt","firstName","lastName","emailAddress"], "createdAt");
@@ -118,11 +132,13 @@ export const getAllContactMessages = async (req, res) => {
 
     // Build match stage dynamically
     const matchStage = {
+      ...(MARKET_LIST.includes(market) ? { market } : {}),
       ...(keyword
         ? keywordSearchStage(keyword, [
             "firstName",
             "lastName",
             "emailAddress",
+            "phone",
             "message",
           ])
         : {}),
@@ -136,6 +152,9 @@ export const getAllContactMessages = async (req, res) => {
           firstName: 1,
           lastName: 1,
           emailAddress: 1,
+          phone: 1,
+          market: 1,
+          sourcePage: 1,
           message: 1,
           createdAt: 1,
         },

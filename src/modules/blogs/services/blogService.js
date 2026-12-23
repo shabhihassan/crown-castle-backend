@@ -9,14 +9,20 @@ import { BLOG_STATUS } from "../../../utils/common/enums/blog-status.js";
 import { createModelInstance } from "./../../../utils/llm/config.js";
 import { UAE_REAL_ESTATE_PRESET } from "./../../../utils/llm/presets.js";
 import { getBlogPrompt } from "./../../../utils/llm/prompts.js";
-import { stringToMongoIds, normalizeToArray } from "../../../utils/helpers.js";
-import { sanitizeBlogHtml } from "../../../utils/sanitize.js";
+import { stringToMongoIds, normalizeToArray, generateUniqueSlug } from "../../../utils/helpers.js";
+import { MARKET_LIST } from "../../../utils/common/enums/markets.js";
+import { sanitizeBlogHtml, parseGeneratedBlog } from "../../../utils/sanitize.js";
 
 // Fields an admin may change through PATCH /blog/:id
 const UPDATABLE_BLOG_FIELDS = [
   "title", "excerpt", "content", "metaTitle", "metaDescription",
-  "metaKeywords", "tags", "category", "status", "author",
+  "metaKeywords", "tags", "category", "status", "author", "markets",
 ];
+
+// FormData sends one value as a string and several as an array
+const parseMarkets = (value) => {
+  return value === undefined ? undefined : [...new Set(normalizeToArray(value))];
+};
 const aiWriter = createModelInstance(UAE_REAL_ESTATE_PRESET);
 /**
  * CREATE – Create new blog (Admin)
@@ -33,6 +39,7 @@ export const createBlog = async (req, res) => {
     category,
     status: blogStatus,
     author,
+    markets,
   } = req.body;
 
   const featuredImage = req.files?.image?.[0]?.key;
@@ -44,7 +51,7 @@ export const createBlog = async (req, res) => {
         status.BAD_REQUEST,
       );
     }
-    const slug = await generateUniqueSlug(title);
+    const slug = await generateUniqueSlug(Blogs, title);
     const blog = await Blogs.create({
       title,
       slug,
@@ -58,6 +65,7 @@ export const createBlog = async (req, res) => {
       category,
       status: blogStatus || BLOG_STATUS.DRAFT,
       author,
+      markets: parseMarkets(markets),
       publishedAt: blogStatus === BLOG_STATUS.LIVE ? new Date() : null,
     });
 
@@ -113,6 +121,7 @@ export const getBlogBySlug = async (req, res) => {
     if (!req.user?._id) match.status = BLOG_STATUS.LIVE;
 
     const blog = await Blogs.findOne(match).lean();
+    if (blog) blog.content = sanitizeBlogHtml(blog.content);
 
     if (!blog) {
       return ResponseHandler.fail(
@@ -145,6 +154,7 @@ export const getAllBlogs = async (req, res) => {
       sortOrder = "desc",
       keyword,
       status: blogStatus,
+      market,
     } = req.query;
 
     const sort = buildSort(sortField, sortOrder, ["publishedAt","createdAt","updatedAt","title","viewCount"], "publishedAt");
@@ -156,6 +166,9 @@ export const getAllBlogs = async (req, res) => {
       // If admin/authenticated user passes status explicitly → allow it
       ...(req.user?._id && blogStatus ? { status: blogStatus } : {}),
 
+      // ?market=PK → posts tagged for Pakistan
+      ...(MARKET_LIST.includes(market) ? { markets: market } : {}),
+
       ...(keyword
         ? keywordSearchStage(keyword, ["title", "content"])
         : {}),
@@ -163,15 +176,19 @@ export const getAllBlogs = async (req, res) => {
     const blogs = await Blogs.aggregate([
       { $match: matchStage },
       {
-        $project: {
+        $project: req.query.view === "sitemap" ? { slug: 1, updatedAt: 1, publishedAt: 1 } : {
           title: 1,
-          status: 1,
+          category: 1,
+          viewCount: 1,
+          updatedAt: 1,
           slug: 1,
           featuredImage: 1,
           status: 1,
           publishedAt: 1,
           createdAt: 1,
           content: 1,
+          excerpt: 1,
+          markets: 1,
         },
       },
       paginationStage({
@@ -203,10 +220,11 @@ export const getAllBlogs = async (req, res) => {
  */
 export const getLatestBlogs = async (req, res) => {
   try {
-    const { excludeId } = req.query; // Capture the ID from query params
+    const { excludeId, market } = req.query;
 
     const matchStage = {
       status: BLOG_STATUS.LIVE,
+      ...(MARKET_LIST.includes(market) ? { markets: market } : {}),
     };
 
     // If an ID is provided, exclude it from the results
@@ -215,7 +233,7 @@ export const getLatestBlogs = async (req, res) => {
     }
     const latestBlogs = await Blogs.aggregate([
       { $match: matchStage },
-      { $sort: { publishedAt: -1 } },
+      { $sort: { publishedAt: -1, _id: -1 } },
       { $limit: 3 },
       {
         $project: {
@@ -258,6 +276,9 @@ export const updateBlog = async (req, res) => {
     const oldImage = blog.featuredImage;
 
     const updates = pick(req.body, UPDATABLE_BLOG_FIELDS);
+    if (updates.markets !== undefined) {
+      updates.markets = parseMarkets(updates.markets);
+    }
     if (updates.content !== undefined) {
       updates.content = sanitizeBlogHtml(updates.content);
     }
@@ -333,7 +354,7 @@ export const generateBlogContent = async (req, res) => {
 
     // 1. Extract the JSON content (The AI result text)
     const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
-    const data = JSON.parse(rawText);
+    const data = parseGeneratedBlog(rawText);
 
     // 3. Send structured response back to Next.js
     return ResponseHandler.success(
@@ -383,29 +404,4 @@ export const uploadInlineImage = async (req, res) => {
   } catch (error) {
     return handleServiceError(res, error);
   }
-};
-
-/**
- * Converts a string into a URL-friendly slug and checks for uniqueness.
- */
-export const generateUniqueSlug = async (title) => {
-  // 1. Basic slugification (Lowercase, remove special chars, replace spaces with dashes)
-  let slug = String(title)
-    .toLowerCase()
-    .trim()
-    .replace(/[^\w\s-]/g, '') // Remove non-word chars
-    .replace(/[\s_-]+/g, '-') // Replace spaces/underscores with single dash
-    .replace(/^-+|-+$/g, '') // Trim dashes from ends
-    .slice(0, 80) || "post";
-
-  // 2. Check for existence in DB
-  let exists = await Blogs.findOne({ slug });
-  
-  // 3. If it exists, append a short random string or counter
-  if (exists) {
-    const suffix = Math.random().toString(36).substring(2, 7);
-    slug = `${slug}-${suffix}`;
-  }
-
-  return slug;
 };

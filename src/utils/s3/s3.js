@@ -6,7 +6,8 @@ import {
   GetObjectCommand,
 } from "@aws-sdk/client-s3";
 import multer from "multer";
-import multerS3 from "multer-s3";
+import sharp from "sharp";
+import { randomUUID } from "node:crypto";
 import { ACL } from "../common/enums/acl.js";
 import { DEFAULT_UPLOAD_OPTIONS } from "./uploadPaths.js";
 import { commonResponses } from "../responseMessages.js";
@@ -23,78 +24,65 @@ const s3Client = new S3Client({
     secretAccessKey: process.env.DO_SECRET_KEY,
   },
 });
-// Allowed file types
-const ALLOWED_MIME_TYPES = [
-  "image/jpeg",
-  "image/png",
-  "image/gif",
-  "image/webp",
-  "image/avif"
-];
+const formats = { jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", heif: "image/avif" };
 
-// File filter
-const imageFileFilter = (req, file, cb) => {
-  if (ALLOWED_MIME_TYPES.includes(file.mimetype)) {
-    cb(null, true);
-  } else {
-    const error = new Error(commonResponses.fail.INVALID_FILE_TYPE);
-    error.code = "INVALID_FILE_TYPE";
-    cb(error, false);
+// Decode and re-encode before publishing. Drop metadata and trailing bytes.
+export async function validateImage(file) {
+  try {
+    const image = sharp(file.buffer, { animated: true, limitInputPixels: 32_000_000, failOn: "warning" });
+    const meta = await image.metadata();
+    if (!formats[meta.format] || formats[meta.format] !== file.mimetype ||
+        (meta.format === "heif" && meta.compression !== "av1") ||
+        (meta.pages || 1) > 100 || meta.width > 10000 || (meta.pageHeight || meta.height) > 10000) {
+      throw new Error();
+    }
+    const extension = meta.format === "heif" ? "avif" : meta.format;
+    const body = await image.autoOrient().toFormat(extension, { quality: 92 }).toBuffer();
+    if (body.length > 16 * 1024 * 1024) throw new Error();
+    return { body, extension };
+  } catch {
+    throw Object.assign(new Error(commonResponses.fail.INVALID_FILE_TYPE), { code: "INVALID_FILE_TYPE" });
   }
-};
+}
 
-/**
- * Enhanced upload interceptor that handles multiple fields
- * @param {Array} fieldsConfig - Array of field configurations
- * @param {Object} options - Global options
- */
 export const uploadInterceptor = (fieldsConfig, options = {}) => {
-  // Create storage configuration
-  const storage = multerS3({
-    s3: s3Client,
-    bucket: process.env.DO_SPACE_NAME,
-    contentType: multerS3.AUTO_CONTENT_TYPE,
-    acl: ACL.PUBLIC_READ,
-    metadata: (req, file, cb) => cb(null, { originalName: file.originalname }),
-    key: (req, file, cb) => {
-      // Find the field config for this file
-      const fieldConfig =
-        fieldsConfig.find((f) => f.fieldName === file.fieldname) || {};
+  const settings = { ...DEFAULT_UPLOAD_OPTIONS, ...options };
+  const parse = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: settings.fileSizeMB * 1024 * 1024, files: settings.maxFiles, fields: 80 },
+  }).fields(fieldsConfig.map(({ fieldName, maxCount }) => ({
+    name: fieldName, maxCount: maxCount ?? settings.maxCount,
+  })));
 
-      const isPublic =
-        fieldConfig.isPublic ??
-        options.isPublic ??
-        DEFAULT_UPLOAD_OPTIONS.isPublic;
-      const path = fieldConfig.path ?? options.path ?? "uploads";
-
-      const folder = isPublic ? ACL.PUBLIC : ACL.PRIVATE;
-      const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-      const safeName = file.originalname
-        .toLowerCase()
-        .replace(/[^a-z0-9._-]+/g, "-")
-        .slice(-80);
-      const filename = `${folder}/${path}/${uniqueSuffix}-${safeName}`;
-      cb(null, filename);
-    },
+  return (req, res, next) => parse(req, res, async (error) => {
+    if (error) return next(error);
+    const uploaded = [];
+    const cleanup = () => Promise.all(uploaded.map(deleteFile));
+    try {
+      for (const file of Object.values(req.files || {}).flat()) {
+        const field = fieldsConfig.find((item) => item.fieldName === file.fieldname);
+        const isPublic = field.isPublic ?? settings.isPublic;
+        const { body, extension } = await validateImage(file);
+        const folder = isPublic ? ACL.PUBLIC : ACL.PRIVATE;
+        const prefix = process.env.CC_LOCAL_PREVIEW === "1" ? folder + "/local-preview" : folder;
+        file.key = [prefix, field.path ?? settings.path ?? "uploads", randomUUID() + "." + extension].join("/");
+        await s3Client.send(new PutObjectCommand({
+          Bucket: process.env.DO_SPACE_NAME, Key: file.key, Body: body,
+          ACL: isPublic ? ACL.PUBLIC_READ : ACL.PRIVATE, ContentType: file.mimetype,
+        }));
+        uploaded.push(file.key);
+        if (isPublic) file.location = getPublicUrl(file.key);
+        delete file.buffer;
+      }
+      res.once("finish", () => {
+        if (res.statusCode >= 400) void cleanup();
+      });
+      next();
+    } catch (err) {
+      await cleanup();
+      next(err);
+    }
   });
-
-  const upload = multer({
-    storage: storage,
-    fileFilter: imageFileFilter,
-    limits: {
-      fileSize:
-        (options.fileSizeMB ?? DEFAULT_UPLOAD_OPTIONS.fileSizeMB) * 1024 * 1024,
-      files: options.maxFiles ?? DEFAULT_UPLOAD_OPTIONS.maxFiles, // Global files limit
-    },
-  });
-
-  // Convert fieldsConfig to multer fields format
-  const multerFields = fieldsConfig.map((field) => ({
-    name: field.fieldName,
-    maxCount: field.maxCount ?? DEFAULT_UPLOAD_OPTIONS.maxCount,
-  }));
-
-  return upload.fields(multerFields);
 };
 
 /**
@@ -129,11 +117,14 @@ export const getPublicUrl = (key) => {
  */
 export const deleteFile = async (key) => {
   if (!key) return;
+  // Preview records may reference original listing photos in the same bucket.
+  if (process.env.CC_LOCAL_PREVIEW === "1" && !/^(public|private)\/local-preview\//.test(key)) return;
 
   const command = new DeleteObjectCommand({
     Bucket: process.env.DO_SPACE_NAME,
     Key: key,
   });
 
-  await s3Client.send(command);
+  // A stale file must not turn an already committed database update into a failed upload.
+  await s3Client.send(command).catch((error) => console.error("Object cleanup failed", key, error.name));
 };

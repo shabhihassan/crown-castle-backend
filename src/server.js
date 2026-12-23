@@ -18,11 +18,12 @@ import { applyRateLimiters } from "./middleware/rateLimiters.js";
 
 const app = express();
 const port = process.env.PORT || 3000;
+const local = process.env.CC_LOCAL_PREVIEW === "1";
 
 // Behind a reverse proxy / load balancer (DigitalOcean, NGINX) the client IP is in
 // X-Forwarded-For. Without this, every visitor shares the proxy's IP and the rate
 // limiter would block everyone at once. Set TRUST_PROXY=0 if the API is exposed directly.
-app.set("trust proxy", Number(process.env.TRUST_PROXY ?? 1));
+app.set("trust proxy", local ? false : Number(process.env.TRUST_PROXY ?? 1));
 app.disable("x-powered-by");
 
 app.use(morgan(":method :url :status :res[content-length] - :response-time ms"));
@@ -40,8 +41,6 @@ app.use(hpp());
 
 // All rate limits (global, login, contact form) are configured in one place
 applyRateLimiters(app);
-
-connectDB();
 
 app.use("/api", routes);
 
@@ -74,6 +73,12 @@ app.use((err, req, res, next) => {
   ResponseHandler.fail(res, commonResponses.fail.INTERNAL_SERVER_ERROR, status.INTERNAL_SERVER_ERROR);
 });
 
-app.listen(port, () => {
+await connectDB();
+if (local) {
+  const { previewAccounts } = await import("./modules/auth/services/previewAccounts.js");
+  app.locals.accounts = await previewAccounts(process.env.CC_ACCOUNT_SOURCE);
+}
+
+app.listen(port, local ? "127.0.0.1" : process.env.LISTEN_HOST, () => {
   console.log(`Server is running on port ${port}`);
 });

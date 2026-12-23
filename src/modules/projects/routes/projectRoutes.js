@@ -3,6 +3,7 @@ import {
   createProject,
   getAllProjects,
   getProjectById,
+  getProjectBySlug,
   updateProject,
   deleteProject,
 } from "../services/projectService.js";
@@ -43,6 +44,14 @@ router.post(
 router.get(
   "/",
   asyncHandler(getAllProjects)
+);
+
+/**
+ * Public – Get single project by slug (?market=PK|AE optional)
+ */
+router.get(
+  "/slug/:slug",
+  asyncHandler(getProjectBySlug)
 );
 
 /**

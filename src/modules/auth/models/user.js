@@ -19,7 +19,7 @@ const UserSchema = new mongoose.Schema(
     password: {
       type: String,
       required: [true, "Please enter a password"],
-      minlength: [8, "Password must be at least 6 characters"],
+      minlength: [8, "Password must be at least 8 characters"],
       maxlength: [40, "Password cannot exceed 40 characters"],
       match: [
         /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z\d@$!%*?&]{8,}$/,
@@ -38,19 +38,17 @@ const UserSchema = new mongoose.Schema(
 );
 
 // Hash password before saving - using the helper
-UserSchema.pre("save", async function (next) {
-  if (!this.isModified("password")) return next();
+UserSchema.pre("save", async function () {
+  if (!this.isModified("password")) return;
 
   this.password = await hashPassword(this.password); // Using the helper
-  next();
 });
 //update password
-UserSchema.pre("findOneAndUpdate", async function (next) {
+UserSchema.pre("findOneAndUpdate", async function () {
   const update = this.getUpdate();
   if (update.password) {
     update.password = await hashPassword(update.password); // Using the helper
   }
-  next();
 });
 // Sign JWT and return - using the helper
 UserSchema.methods.getSignedJwtToken = function () {
